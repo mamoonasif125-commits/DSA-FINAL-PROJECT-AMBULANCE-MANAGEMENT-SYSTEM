@@ -1,1 +1,45 @@
+#include <deque>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
+#include "DataStructures.h"
+#include "Graph.h"
+#include "Models.h"
+
+namespace ams {
+
+struct User 
+{
+    std::string username;
+    std::string password;  // stored as plain text in users.txt (lab project; see README)
+    Role role = Role::Dispatcher;
+};
+
+struct DispatchResult {
+    bool dispatched = false;
+    std::string requestId;
+    std::string tripId;
+    std::string ambulanceId;
+    std::string driverId;
+    std::string hospitalId;
+    std::string routeToPatient;   // "A -> C -> B -> D"
+    std::string routeToHospital;  // "D -> E -> F"
+    double kmToPatient = 0.0;
+    double kmToHospital = 0.0;
+    double totalKm = 0.0;
+    std::string message;          // explanation when dispatched is false
+};
+
+struct Route {
+    bool reachable = false;
+    double km = 0.0;
+    std::vector<std::string> locations;
+};
+
+struct UsageStat {
+    std::string id;
+    std::string name;
+    int trips = 0;
+    double km = 0.0;
+};
