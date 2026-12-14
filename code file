@@ -344,3 +344,66 @@ void seed() {
         add(trips, {"TRP-1", "REQ-1000", "Hamza Ali", "AMB-2", "DRV-102", "HOS-1", "B > D", "D > E > F", "7", now(), ""});
     }
 };
+// Ambulance Management System: a small local web server written in C++
+// Windows: g++ -std=c++11 main.cpp -o ambulance.exe -lws2_32
+// Linux/macOS: g++ -std=c++11 main.cpp -o ambulance
+#ifdef _WIN32
+#include <winsock2.h>
+#else
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <unistd.h>
+#include <csignal>
+typedef int SOCKET;
+#define closesocket close
+#endif
+#include <iostream>
+#include "web.h"
+
+int main() {
+#ifdef _WIN32
+    WSADATA w; WSAStartup(MAKEWORD(2, 2), &w);
+    DWORD wait = 1000;
+#else
+    signal(SIGPIPE, SIG_IGN);
+    timeval wait = {1, 0};
+#endif
+    SOCKET server = socket(AF_INET, SOCK_STREAM, 0);
+#ifndef _WIN32
+    int yes = 1; setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+#endif
+    sockaddr_in addr = sockaddr_in();
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(8080);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);       // only this computer can connect
+    if (bind(server, (sockaddr*)&addr, sizeof addr) != 0 || listen(server, 16) != 0) {
+        std::cout << "Port 8080 is busy. Close the other program and try again.\n";
+        return 1;
+    }
+    WebApp app;
+    std::cout << "Running. Open http://localhost:8080 in your browser. Press Ctrl+C to stop." << std::endl;
+    for (;;) {
+        SOCKET c = accept(server, 0, 0);
+        if (c == (SOCKET)-1) continue;
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char*)&wait, sizeof wait);
+        std::string req; char buf[4096];
+        while (req.size() < 65536) {
+            int n = recv(c, buf, sizeof buf, 0);
+            if (n <= 0) break;
+            req.append(buf, n);
+            size_t end = req.find("\r\n\r\n");
+            if (end == std::string::npos) continue;
+            size_t len = req.find("Content-Length: ");
+            if (len == std::string::npos || req.size() >= end + 4 + atoi(req.c_str() + len + 16)) break;
+        }
+        if (!req.empty()) {
+            std::string res = app.handle(req);
+            for (size_t sent = 0; sent < res.size();) {
+                int n = send(c, res.data() + sent, (int)(res.size() - sent), 0);
+                if (n <= 0) break;
+                sent += n;
+            }
+        }
+        closesocket(c);
+    }
+}
