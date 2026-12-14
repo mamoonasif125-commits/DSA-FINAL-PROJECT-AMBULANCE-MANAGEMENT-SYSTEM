@@ -239,6 +239,90 @@ public:
             require(place(a["base"]) >= 0, "Choose a base station.");
             add(ambs, {nextId("AMB-", "AMB"), a["plate"], a["type"], a["base"], "Available", ""});
         } 
+private:
+    std::map<std::string, int> counter;
+
+    template <class T> static void add(LinkedList<T>& list, const Row& r) { T x; x.fromRow(r); list.add(x); }
+    template <class T> static T& get(const LinkedList<T>& list, const std::string& id) {
+        T* p = list.find(id); require(p != 0, id + " not found."); return *p;
+    }
+    std::string nextId(const std::string& prefix, const std::string& key) { return prefix + num(counter[key]++); }
+    void log(const std::string& who, const std::string& what) {
+        audit.push_back(now() + "  " + who + "  " + what);
+        if (audit.size() > 200) audit.erase(audit.begin());
+    }
+
+    // Priority queue: higher priority first, then the earlier request (smaller id)
+    Request* mostUrgent(const std::string& status) {
+        struct First { bool operator()(Request* a, Request* b) const {
+            return a->priority != b->priority ? a->priority > b->priority : a->id() < b->id(); } };
+        Heap<Request*, First> q;
+        for (Request& r : reqs) if (r.status == status) q.push(&r);
+        return q.empty() ? 0 : q.pop();
+    }
+
+    // Nearest free ambulance with an on-duty driver, then nearest hospital with a bed
+    bool tryDispatch(Request& r, std::string& msg) {
+        int dist[Graph::N], prev[Graph::N];
+        graph.shortest(place(r.loc), blocked, dist, prev);
+        Ambulance* a = 0; Hospital* h = 0;
+        for (Ambulance& x : ambs) {
+            Driver* d = drvs.find(x.driver);
+            if (x.status != "Available" || !d || d->duty != "On Duty" || dist[place(x.base)] < 0) continue;
+            if (!a || dist[place(x.base)] < dist[place(a->base)]) a = &x;
+        }
+        if (!a) { msg = "no ambulance is free with an on-duty driver."; return false; }
+        for (Hospital& x : hosps)
+            if (x.beds() > 0 && dist[place(x.loc)] >= 0 && (!h || dist[place(x.loc)] < dist[place(h->loc)])) h = &x;
+        if (!h) { msg = "no reachable hospital has a free bed."; return false; }
+
+        std::vector<int> toP = Graph::path(prev, place(a->base)), toH = Graph::path(prev, place(h->loc));
+        toP = std::vector<int>(toP.rbegin(), toP.rend());          // base -> patient
+        std::string tid = nextId("TRP-", "TRP"), km = num(dist[place(a->base)] + dist[place(h->loc)]);
+        add(trips, {tid, r.id(), r.name, a->id(), a->driver, h->id(), routeText(toP), routeText(toH), km, now(), ""});
+        a->status = "On Trip"; drvs.find(a->driver)->duty = "Busy"; h->takeBed(); r.status = "Dispatched";
+        msg = tid + ": " + a->id() + " sent to " + r.name + " (" + routeText(toP) + "), then " + h->name + " (" + routeText(toH) + "). Total " + km + " km.";
+        return true;
+    }
+    std::string serveWaiting() {
+        int n = 0; std::string why;
+        for (Request* r; (r = mostUrgent("Waiting")) && tryDispatch(*r, why);) n++;
+        return n ? " " + num(n) + " waiting request(s) served." : "";
+    }
+
+    // ---- file handling: one record per line, fields separated by |
+    template <class T> static void load(LinkedList<T>& list, const std::string& file) {
+        list.clear();
+        std::ifstream in(("data/" + file).c_str()); std::string line, f;
+        while (std::getline(in, line)) {
+            std::istringstream s(line + "|"); Row r;
+            while (std::getline(s, f, '|')) r.push_back(f);
+            if (r.size() >= T().toRow().size()) add(list, r);
+        }
+    }
+    template <class T> static void save(const LinkedList<T>& list, const std::string& file) {
+        std::ofstream out(("data/" + file).c_str());
+        for (T& x : list) { Row r = x.toRow(); for (size_t i = 0; i < r.size(); i++) out << (i ? "|" : "") << r[i]; out << "\n"; }
+    }
+    void loadAll() {
+        load(ambs, "ambulances.txt"); load(drvs, "drivers.txt"); load(hosps, "hospitals.txt");
+        load(reqs, "requests.txt"); load(trips, "trips.txt"); load(users, "users.txt");
+        std::string k, line; int v;
+        std::ifstream c("data/counters.txt"); while (c >> k >> v) counter[k] = v;
+        std::ifstream b("data/blocked.txt"); while (b >> k) blocked.insert(k);
+        std::ifstream l("data/audit.txt"); while (std::getline(l, line)) audit.push_back(line);
+    }
+    void saveAll() {
+        save(ambs, "ambulances.txt"); save(drvs, "drivers.txt"); save(hosps, "hospitals.txt");
+        save(reqs, "requests.txt"); save(trips, "trips.txt"); save(users, "users.txt");
+        std::ofstream c("data/counters.txt"); for (auto& p : counter) c << p.first << " " << p.second << "\n";
+        std::ofstream b("data/blocked.txt"); for (auto& k : blocked) b << k << "\n";
+        std::ofstream l("data/audit.txt"); for (auto& s : audit) l << s << "\n";
+    }
+    void seedUsers() {
+        add(users, {"admin", "Admin", "s1x9", hashText("s1x9admin123")});
+        add(users, {"dispatcher", "Dispatcher", "k7p2", hashText("k7p2dispatch123")});
+    }
         closesocket(c);
     }
 }
