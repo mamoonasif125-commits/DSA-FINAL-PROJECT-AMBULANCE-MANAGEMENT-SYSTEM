@@ -326,3 +326,21 @@ private:
         closesocket(c);
     }
 }
+void seed() {
+        ambs.clear(); drvs.clear(); hosps.clear(); reqs.clear(); trips.clear(); blocked.clear(); audit.clear();
+        counter = {{"AMB", 4}, {"DRV", 105}, {"HOS", 3}, {"REQ", 1003}, {"TRP", 2}};
+        add(drvs, {"DRV-101", "Ali Raza", "0300-1234567", "LIC-1001", "08:00-16:00", "On Duty"});
+        add(drvs, {"DRV-102", "Usman Khan", "0321-7654321", "LIC-1002", "16:00-00:00", "Busy"});
+        add(drvs, {"DRV-103", "Fatima Noor", "0333-1112223", "LIC-1003", "08:00-16:00", "Off Duty"});
+        add(drvs, {"DRV-104", "Bilal Ahmed", "0345-5556667", "LIC-1004", "00:00-08:00", "On Duty"});
+        add(ambs, {"AMB-1", "ICT-1234", "Advanced Life Support", "A", "Available", "DRV-101"});
+        add(ambs, {"AMB-2", "ICT-5678", "Basic Life Support", "B", "On Trip", "DRV-102"});
+        add(ambs, {"AMB-3", "ICT-9012", "Patient Transport", "E", "Maintenance", ""});
+        add(hosps, {"HOS-1", "City General Hospital", "F", "4", "051-1111111"});
+        add(hosps, {"HOS-2", "Lakeside Medical Centre", "B", "0", "051-2222222"});
+        add(reqs, {"REQ-1000", "Hamza Ali", "0301-4440000", "D", "2", now(), "Dispatched"});
+        add(reqs, {"REQ-1001", "Zainab Malik", "0300-5550101", "D", "3", now(), "Pending"});
+        add(reqs, {"REQ-1002", "Omar Farooq", "0312-5550202", "E", "1", now(), "Pending"});
+        add(trips, {"TRP-1", "REQ-1000", "Hamza Ali", "AMB-2", "DRV-102", "HOS-1", "B > D", "D > E > F", "7", now(), ""});
+    }
+};
