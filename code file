@@ -110,3 +110,70 @@ public:
 private:
     int w[N][N];
 };
+#pragma once
+#include <string>
+#include <vector>
+#include <cstdlib>
+
+typedef std::vector<std::string> Row;
+inline std::string num(long n) { return std::to_string(n); }
+
+// Abstract base class: every record has an id and can be saved as one line of a .txt file
+class Record {
+protected:
+    std::string id_;
+public:
+    virtual ~Record() {}
+    const std::string& id() const { return id_; }
+    virtual Row toRow() const = 0;
+    virtual void fromRow(const Row& r) = 0;
+};
+
+class Driver : public Record {
+public:
+    std::string name, phone, licence, shift, duty;   // duty: On Duty / Off Duty / Busy
+    Row toRow() const { return {id_, name, phone, licence, shift, duty}; }
+    void fromRow(const Row& r) { id_ = r[0]; name = r[1]; phone = r[2]; licence = r[3]; shift = r[4]; duty = r[5]; }
+};
+
+class Ambulance : public Record {
+public:
+    std::string plate, type, base, status, driver;   // status: Available / On Trip / Maintenance
+    Row toRow() const { return {id_, plate, type, base, status, driver}; }
+    void fromRow(const Row& r) { id_ = r[0]; plate = r[1]; type = r[2]; base = r[3]; status = r[4]; driver = r[5]; }
+};
+
+class Hospital : public Record {
+    int beds_ = 0;                                   // private: can never go below zero
+public:
+    std::string name, loc, contact;
+    int beds() const { return beds_; }
+    void addBed() { beds_++; }
+    void takeBed() { if (beds_ > 0) beds_--; }
+    Row toRow() const { return {id_, name, loc, num(beds_), contact}; }
+    void fromRow(const Row& r) { id_ = r[0]; name = r[1]; loc = r[2]; beds_ = std::atoi(r[3].c_str()); contact = r[4]; }
+};
+
+class Request : public Record {
+public:
+    std::string name, contact, loc, time, status;    // Pending / Waiting / Dispatched / Completed
+    int priority = 1;                                // 1 Normal, 2 Serious, 3 Critical
+    std::string priorityName() const { return priority == 3 ? "Critical" : priority == 2 ? "Serious" : "Normal"; }
+    Row toRow() const { return {id_, name, contact, loc, num(priority), time, status}; }
+    void fromRow(const Row& r) { id_ = r[0]; name = r[1]; contact = r[2]; loc = r[3]; priority = std::atoi(r[4].c_str()); time = r[5]; status = r[6]; }
+};
+
+class Trip : public Record {
+public:
+    std::string req, patient, amb, drv, hosp, routeP, routeH, km, start, end;
+    Row toRow() const { return {id_, req, patient, amb, drv, hosp, routeP, routeH, km, start, end}; }
+    void fromRow(const Row& r) { id_ = r[0]; req = r[1]; patient = r[2]; amb = r[3]; drv = r[4]; hosp = r[5]; routeP = r[6]; routeH = r[7]; km = r[8]; start = r[9]; end = r[10]; }
+};
+
+class User : public Record {
+public:
+    std::string role, salt, hash;
+    bool isAdmin() const { return role == "Admin"; }
+    Row toRow() const { return {id_, role, salt, hash}; }
+    void fromRow(const Row& r) { id_ = r[0]; role = r[1]; salt = r[2]; hash = r[3]; }
+};
