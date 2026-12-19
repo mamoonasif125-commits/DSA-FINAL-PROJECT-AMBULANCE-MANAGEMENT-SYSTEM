@@ -1,409 +1,112 @@
-#include <deque>
+#pragma once
 #include <string>
-#include <unordered_map>
 #include <vector>
+#include <set>
 
-#include "DataStructures.h"
-#include "Graph.h"
-#include "Models.h"
-
-namespace ams {
-
-struct User 
-{
-    std::string username;
-    std::string password;  // stored as plain text in users.txt (lab project; see README)
-    Role role = Role::Dispatcher;
-};
-
-struct DispatchResult {
-    bool dispatched = false;
-    std::string requestId;
-    std::string tripId;
-    std::string ambulanceId;
-    std::string driverId;
-    std::string hospitalId;
-    std::string routeToPatient;   // "A -> C -> B -> D"
-    std::string routeToHospital;  // "D -> E -> F"
-    double kmToPatient = 0.0;
-    double kmToHospital = 0.0;
-    double totalKm = 0.0;
-    std::string message;          // explanation when dispatched is false
-};
-
-struct Route {
-    bool reachable = false;
-    double km = 0.0;
-    std::vector<std::string> locations;
-};
-
-struct UsageStat {
-    std::string id;
-    std::string name;
-    int trips = 0;
-    double km = 0.0;
-};
-class BinaryHeap {
+template <class T> class LinkedList {
+    struct Node { T data; Node* next; Node(const T& d) : data(d), next(0) {} };
+    Node *head, *tail;
+    LinkedList(const LinkedList&);            // copying is not allowed
+    LinkedList& operator=(const LinkedList&);
 public:
-    explicit BinaryHeap(Compare cmp = Compare()) : cmp_(cmp) {}
-
-    void push(const T& value) {
-        data_.push_back(value);
-        siftUp(data_.size() - 1);
+    struct It {
+        Node* p;
+        T& operator*() { return p->data; }
+        void operator++() { p = p->next; }
+        bool operator!=(const It& o) const { return p != o.p; }
+    };
+    LinkedList() : head(0), tail(0) {}
+    ~LinkedList() { clear(); }
+    It begin() const { It i = {head}; return i; }
+    It end() const { It i = {0}; return i; }
+    void add(const T& d) {                    // insert at tail, O(1)
+        Node* n = new Node(d);
+        if (!head) head = tail = n; else { tail->next = n; tail = n; }
     }
-
-    const T& top() const {
-        if (data_.empty()) throw std::out_of_range("BinaryHeap::top on an empty heap");
-        return data_.front();
+    T* find(const std::string& id) const {    // linear search, O(n)
+        for (Node* p = head; p; p = p->next) if (p->data.id() == id) return &p->data;
+        return 0;
     }
+    void remove(const std::string& id) {
+        for (Node *p = head, *prev = 0; p; prev = p, p = p->next)
+            if (p->data.id() == id) {
+                if (prev) prev->next = p->next; else head = p->next;
+                if (p == tail) tail = prev;
+                delete p; return;
+            }
+    }
+    void clear() { while (head) { Node* n = head->next; delete head; head = n; } tail = 0; }
+};
 
+template <class T> class Stack {
+    std::vector<T> a;
+public:
+    void push(const T& x) { a.push_back(x); }
+    T pop() { T x = a.back(); a.pop_back(); return x; }
+    bool empty() const { return a.empty(); }
+};
+
+// Before(x, y) is true when x must come out before y
+template <class T, class Before> class Heap {
+    std::vector<T> h; Before before;
+public:
+    bool empty() const { return h.empty(); }
+    void push(const T& x) {
+        h.push_back(x);
+        for (size_t i = h.size() - 1; i && before(h[i], h[(i - 1) / 2]); i = (i - 1) / 2)
+            std::swap(h[i], h[(i - 1) / 2]);
+    }
     T pop() {
-        if (data_.empty()) throw std::out_of_range("BinaryHeap::pop on an empty heap");
-        T result = data_.front();
-        data_.front() = data_.back();
-        data_.pop_back();
-        if (!data_.empty()) siftDown(0);
-        return result;
-    }
-
-    bool empty() const { return data_.empty(); }
-    std::size_t size() const { return data_.size(); }
-    void clear() { data_.clear(); }
-    const std::vector<T>& items() const { return data_; }
-
-private:
-    void siftUp(std::size_t i) {
-        while (i > 0) {
-            const std::size_t parent = (i - 1) / 2;
-            if (!cmp_(data_[parent], data_[i])) break;
-            std::swap(data_[parent], data_[i]);
-            i = parent;
+        T top = h[0]; h[0] = h.back(); h.pop_back();
+        for (size_t i = 0;;) {
+            size_t b = i, l = 2 * i + 1, r = l + 1;
+            if (l < h.size() && before(h[l], h[b])) b = l;
+            if (r < h.size() && before(h[r], h[b])) b = r;
+            if (b == i) return top;
+            std::swap(h[i], h[b]); i = b;
         }
     }
-
-    void siftDown(std::size_t i) {
-        const std::size_t n = data_.size();
-        while (true) {
-            std::size_t best = i;
-            const std::size_t left = 2 * i + 1;
-            const std::size_t right = left + 1;
-            if (left < n && cmp_(data_[best], data_[left])) best = left;
-            if (right < n && cmp_(data_[best], data_[right])) best = right;
-            if (best == i) break;
-            std::swap(data_[i], data_[best]);
-            i = best;
-        }
-    }
-
-    std::vector<T> data_;
-    Compare cmp_;
 };
-int main() {
-#ifdef _WIN32
-    WSADATA w; WSAStartup(MAKEWORD(2, 2), &w);
-    DWORD wait = 1000;
-#else
-    signal(SIGPIPE, SIG_IGN);
-    timeval wait = {1, 0};
-#endif
-    SOCKET server = socket(AF_INET, SOCK_STREAM, 0);
-#ifndef _WIN32
-    int yes = 1; setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
-#endif
-    sockaddr_in addr = sockaddr_in();
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(8080);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);       // only this computer can connect
-    if (bind(server, (sockaddr*)&addr, sizeof addr) != 0 || listen(server, 16) != 0) {
-        std::cout << "Port 8080 is busy. Close the other program and try again.\n";
-        return 1;
-    }
-    WebApp app;
-    std::cout << "Running. Open http://localhost:8080 in your browser. Press Ctrl+C to stop." << std::endl;
-    for (;;) {
-        SOCKET c = accept(server, 0, 0);
-        if (c == (SOCKET)-1) continue;
-        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char*)&wait, sizeof wait);
-        std::string req; char buf[4096];
-        while (req.size() < 65536) {
-            int n = recv(c, buf, sizeof buf, 0);
-            if (n <= 0) break;
-            req.append(buf, n);
-            size_t end = req.find("\r\n\r\n");
-            if (end == std::string::npos) continue;
-            size_t len = req.find("Content-Length: ");
-            if (len == std::string::npos || req.size() >= end + 4 + atoi(req.c_str() + len + 16)) break;
-        }
-        if (!req.empty()) {
-            std::string res = app.handle(req);
-            for (size_t sent = 0; sent < res.size();) {
-                int n = send(c, res.data() + sent, (int)(res.size() - sent), 0);
-                if (n <= 0) break;
-                sent += n;
-            }
-        }
-#include <fstream>
-#include <sstream>
-#include <ctime>
-#include <stdexcept>
-#include <map>
-#ifdef _WIN32
-#include <direct.h>
-#else
-#include <sys/stat.h>
-#endif
-#include <map>
-#include "dsa.h"
-#include "models.h"
 
-typedef std::map<std::string, std::string> Args;
-
-inline std::string now() {
-    time_t t = time(0); char b[32];
-    strftime(b, sizeof b, "%Y-%m-%d %H:%M", localtime(&t));
-    return b;
-}
-// Simple salted hash (enough for a student project, not for real security)
-inline std::string hashText(const std::string& s) {
-    unsigned long long h = 1469598103934665603ULL;
-    for (int r = 0; r < 1000; r++) for (size_t i = 0; i < s.size(); i++) h = (h ^ (unsigned char)s[i]) * 1099511628211ULL;
-    return std::to_string(h);
-}
-inline void require(bool ok, const std::string& why) { if (!ok) throw std::runtime_error(why); }
-
-class AmbulanceSystem {
+// Road network: places are numbered 0..5 (A..F), stored as an adjacency matrix
+class Graph {
 public:
-    LinkedList<Ambulance> ambs; LinkedList<Driver> drvs; LinkedList<Hospital> hosps;
-    LinkedList<Request> reqs; LinkedList<Trip> trips; LinkedList<User> users;
-    std::set<std::string> blocked; std::vector<std::string> audit;
-    Graph graph;
-
-    AmbulanceSystem() {
-#ifdef _WIN32
-        _mkdir("data");
-#else
-        mkdir("data", 0755);
-#endif
-        if (std::ifstream("data/users.txt")) loadAll(); else { seedUsers(); seed(); saveAll(); }
+    static const int N = 6;
+    Graph() {
+        for (int i = 0; i < N; i++) for (int j = 0; j < N; j++) w[i][j] = 0;
+        const char* roads[] = {"AC4", "CB2", "BD2", "AB:", "CD6", "DE3", "EF2", "BE4", "CE8"};
+        for (int i = 0; i < 9; i++) {
+            int a = roads[i][0] - 'A', b = roads[i][1] - 'A';
+            w[a][b] = w[b][a] = roads[i][2] - '0';   // ':' is 10
+        }
     }
-
-    static int place(const std::string& s) { return s.size() == 1 && s[0] >= 'A' && s[0] <= 'F' ? s[0] - 'A' : -1; }
-    static std::string placeName(const std::string& s) {
-        const char* n[] = {"Central Station", "Lakeside Junction", "South Junction", "Patient Location", "Market Square", "City General"};
-        return place(s) < 0 ? s : s + " - " + n[place(s)];
+    int km(int a, int b) const { return w[a][b]; }
+    static std::string key(int a, int b) {
+        if (a > b) std::swap(a, b);
+        return std::string(1, char('A' + a)) + "-" + char('A' + b);
     }
-    std::string ambulanceOf(const std::string& drv) const {
-        for (Ambulance& a : ambs) if (a.driver == drv) return a.id();
-        return "";
-    }
-    User* login(const std::string& name, const std::string& pass) {
-        User* u = users.find(name);
-        if (!u || hashText(u->salt + pass) != u->hash) return 0;
-        log(name, "LOGIN"); saveAll();
-        return u;
-    }
-
-    // Every change goes through here. All checks are done BEFORE anything is changed.
-    std::string perform(const User& me, const std::string& act, Args a) {
-        bool everyone = act == "register" || act == "dispatch" || act == "complete";
-        require(everyone || me.isAdmin(), "Only the Admin can do this.");
-        std::string id = a["id"], msg = "Done.";
-
-        if (act == "register") {
-            require(!a["name"].empty(), "Patient name is required.");
-            require(place(a["loc"]) >= 0, "Choose the patient location.");
-            int pr = atoi(a["pr"].c_str());
-            std::string rid = nextId("REQ-", "REQ");
-            add(reqs, {rid, a["name"], a["contact"], a["loc"], num(pr >= 1 && pr <= 3 ? pr : 1), now(), "Pending"});
-            msg = rid + " registered.";
-        } else if (act == "dispatch") {
-            Request* r = mostUrgent("Pending");
-            require(r != 0, "There are no pending emergency requests.");
-            std::string why;
-            if (!tryDispatch(*r, why)) { r->status = "Waiting"; why = r->id() + " is waiting: " + why; }
-            msg = why;
-        } else if (act == "complete") {
-            Ambulance& m = get(ambs, id);
-            require(m.status == "On Trip", id + " is not on a trip.");
-            for (Trip& t : trips) if (t.amb == id && t.end.empty()) {
-                t.end = now();
-                if (Request* r = reqs.find(t.req)) r->status = "Completed";
+    // Dijkstra: fills distance (-1 = unreachable) and previous place
+    void shortest(int src, const std::set<std::string>& blocked, int dist[], int prev[]) const {
+        struct Item { int d, v; };
+        struct Less { bool operator()(const Item& a, const Item& b) const { return a.d < b.d; } };
+        for (int i = 0; i < N; i++) dist[i] = prev[i] = -1;
+        Heap<Item, Less> q; dist[src] = 0; Item s = {0, src}; q.push(s);
+        while (!q.empty()) {
+            Item it = q.pop();
+            if (it.d > dist[it.v]) continue;
+            for (int u = 0; u < N; u++) {
+                if (!w[it.v][u] || blocked.count(key(it.v, u))) continue;
+                int d = it.d + w[it.v][u];
+                if (dist[u] < 0 || d < dist[u]) { dist[u] = d; prev[u] = it.v; Item n = {d, u}; q.push(n); }
             }
-            m.status = "Available";
-            Driver* d = drvs.find(m.driver);
-            if (d && d->duty == "Busy") d->duty = "On Duty";
-            msg = "Trip completed." + serveWaiting();
-        } else if (act == "addAmb") {
-            require(!a["plate"].empty(), "Plate number is required.");
-            for (Ambulance& x : ambs) require(x.plate != a["plate"], "Plate is already registered.");
-            require(place(a["base"]) >= 0, "Choose a base station.");
-            add(ambs, {nextId("AMB-", "AMB"), a["plate"], a["type"], a["base"], "Available", ""});
-        } 
+        }
+    }
+    static std::vector<int> path(const int prev[], int to) {   // uses a stack to reverse
+        Stack<int> s; std::vector<int> p;
+        for (int v = to; v >= 0; v = prev[v]) s.push(v);
+        while (!s.empty()) p.push_back(s.pop());
+        return p;
+    }
 private:
-    std::map<std::string, int> counter;
-
-    template <class T> static void add(LinkedList<T>& list, const Row& r) { T x; x.fromRow(r); list.add(x); }
-    template <class T> static T& get(const LinkedList<T>& list, const std::string& id) {
-        T* p = list.find(id); require(p != 0, id + " not found."); return *p;
-    }
-    std::string nextId(const std::string& prefix, const std::string& key) { return prefix + num(counter[key]++); }
-    void log(const std::string& who, const std::string& what) {
-        audit.push_back(now() + "  " + who + "  " + what);
-        if (audit.size() > 200) audit.erase(audit.begin());
-    }
-
-    // Priority queue: higher priority first, then the earlier request (smaller id)
-    Request* mostUrgent(const std::string& status) {
-        struct First { bool operator()(Request* a, Request* b) const {
-            return a->priority != b->priority ? a->priority > b->priority : a->id() < b->id(); } };
-        Heap<Request*, First> q;
-        for (Request& r : reqs) if (r.status == status) q.push(&r);
-        return q.empty() ? 0 : q.pop();
-    }
-
-    // Nearest free ambulance with an on-duty driver, then nearest hospital with a bed
-    bool tryDispatch(Request& r, std::string& msg) {
-        int dist[Graph::N], prev[Graph::N];
-        graph.shortest(place(r.loc), blocked, dist, prev);
-        Ambulance* a = 0; Hospital* h = 0;
-        for (Ambulance& x : ambs) {
-            Driver* d = drvs.find(x.driver);
-            if (x.status != "Available" || !d || d->duty != "On Duty" || dist[place(x.base)] < 0) continue;
-            if (!a || dist[place(x.base)] < dist[place(a->base)]) a = &x;
-        }
-        if (!a) { msg = "no ambulance is free with an on-duty driver."; return false; }
-        for (Hospital& x : hosps)
-            if (x.beds() > 0 && dist[place(x.loc)] >= 0 && (!h || dist[place(x.loc)] < dist[place(h->loc)])) h = &x;
-        if (!h) { msg = "no reachable hospital has a free bed."; return false; }
-
-        std::vector<int> toP = Graph::path(prev, place(a->base)), toH = Graph::path(prev, place(h->loc));
-        toP = std::vector<int>(toP.rbegin(), toP.rend());          // base -> patient
-        std::string tid = nextId("TRP-", "TRP"), km = num(dist[place(a->base)] + dist[place(h->loc)]);
-        add(trips, {tid, r.id(), r.name, a->id(), a->driver, h->id(), routeText(toP), routeText(toH), km, now(), ""});
-        a->status = "On Trip"; drvs.find(a->driver)->duty = "Busy"; h->takeBed(); r.status = "Dispatched";
-        msg = tid + ": " + a->id() + " sent to " + r.name + " (" + routeText(toP) + "), then " + h->name + " (" + routeText(toH) + "). Total " + km + " km.";
-        return true;
-    }
-    std::string serveWaiting() {
-        int n = 0; std::string why;
-        for (Request* r; (r = mostUrgent("Waiting")) && tryDispatch(*r, why);) n++;
-        return n ? " " + num(n) + " waiting request(s) served." : "";
-    }
-
-    // ---- file handling: one record per line, fields separated by |
-    template <class T> static void load(LinkedList<T>& list, const std::string& file) {
-        list.clear();
-        std::ifstream in(("data/" + file).c_str()); std::string line, f;
-        while (std::getline(in, line)) {
-            std::istringstream s(line + "|"); Row r;
-            while (std::getline(s, f, '|')) r.push_back(f);
-            if (r.size() >= T().toRow().size()) add(list, r);
-        }
-    }
-    template <class T> static void save(const LinkedList<T>& list, const std::string& file) {
-        std::ofstream out(("data/" + file).c_str());
-        for (T& x : list) { Row r = x.toRow(); for (size_t i = 0; i < r.size(); i++) out << (i ? "|" : "") << r[i]; out << "\n"; }
-    }
-    void loadAll() {
-        load(ambs, "ambulances.txt"); load(drvs, "drivers.txt"); load(hosps, "hospitals.txt");
-        load(reqs, "requests.txt"); load(trips, "trips.txt"); load(users, "users.txt");
-        std::string k, line; int v;
-        std::ifstream c("data/counters.txt"); while (c >> k >> v) counter[k] = v;
-        std::ifstream b("data/blocked.txt"); while (b >> k) blocked.insert(k);
-        std::ifstream l("data/audit.txt"); while (std::getline(l, line)) audit.push_back(line);
-    }
-    void saveAll() {
-        save(ambs, "ambulances.txt"); save(drvs, "drivers.txt"); save(hosps, "hospitals.txt");
-        save(reqs, "requests.txt"); save(trips, "trips.txt"); save(users, "users.txt");
-        std::ofstream c("data/counters.txt"); for (auto& p : counter) c << p.first << " " << p.second << "\n";
-        std::ofstream b("data/blocked.txt"); for (auto& k : blocked) b << k << "\n";
-        std::ofstream l("data/audit.txt"); for (auto& s : audit) l << s << "\n";
-    }
-    void seedUsers() {
-        add(users, {"admin", "Admin", "s1x9", hashText("s1x9admin123")});
-        add(users, {"dispatcher", "Dispatcher", "k7p2", hashText("k7p2dispatch123")});
-    }
-        closesocket(c);
-    }
-}
-void seed() {
-        ambs.clear(); drvs.clear(); hosps.clear(); reqs.clear(); trips.clear(); blocked.clear(); audit.clear();
-        counter = {{"AMB", 4}, {"DRV", 105}, {"HOS", 3}, {"REQ", 1003}, {"TRP", 2}};
-        add(drvs, {"DRV-101", "Ali Raza", "0300-1234567", "LIC-1001", "08:00-16:00", "On Duty"});
-        add(drvs, {"DRV-102", "Usman Khan", "0321-7654321", "LIC-1002", "16:00-00:00", "Busy"});
-        add(drvs, {"DRV-103", "Fatima Noor", "0333-1112223", "LIC-1003", "08:00-16:00", "Off Duty"});
-        add(drvs, {"DRV-104", "Bilal Ahmed", "0345-5556667", "LIC-1004", "00:00-08:00", "On Duty"});
-        add(ambs, {"AMB-1", "ICT-1234", "Advanced Life Support", "A", "Available", "DRV-101"});
-        add(ambs, {"AMB-2", "ICT-5678", "Basic Life Support", "B", "On Trip", "DRV-102"});
-        add(ambs, {"AMB-3", "ICT-9012", "Patient Transport", "E", "Maintenance", ""});
-        add(hosps, {"HOS-1", "City General Hospital", "F", "4", "051-1111111"});
-        add(hosps, {"HOS-2", "Lakeside Medical Centre", "B", "0", "051-2222222"});
-        add(reqs, {"REQ-1000", "Hamza Ali", "0301-4440000", "D", "2", now(), "Dispatched"});
-        add(reqs, {"REQ-1001", "Zainab Malik", "0300-5550101", "D", "3", now(), "Pending"});
-        add(reqs, {"REQ-1002", "Omar Farooq", "0312-5550202", "E", "1", now(), "Pending"});
-        add(trips, {"TRP-1", "REQ-1000", "Hamza Ali", "AMB-2", "DRV-102", "HOS-1", "B > D", "D > E > F", "7", now(), ""});
-    }
+    int w[N][N];
 };
-// Ambulance Management System: a small local web server written in C++
-// Windows: g++ -std=c++11 main.cpp -o ambulance.exe -lws2_32
-// Linux/macOS: g++ -std=c++11 main.cpp -o ambulance
-#ifdef _WIN32
-#include <winsock2.h>
-#else
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <unistd.h>
-#include <csignal>
-typedef int SOCKET;
-#define closesocket close
-#endif
-#include <iostream>
-#include "web.h"
-
-int main() {
-#ifdef _WIN32
-    WSADATA w; WSAStartup(MAKEWORD(2, 2), &w);
-    DWORD wait = 1000;
-#else
-    signal(SIGPIPE, SIG_IGN);
-    timeval wait = {1, 0};
-#endif
-    SOCKET server = socket(AF_INET, SOCK_STREAM, 0);
-#ifndef _WIN32
-    int yes = 1; setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
-#endif
-    sockaddr_in addr = sockaddr_in();
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(8080);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);       // only this computer can connect
-    if (bind(server, (sockaddr*)&addr, sizeof addr) != 0 || listen(server, 16) != 0) {
-        std::cout << "Port 8080 is busy. Close the other program and try again.\n";
-        return 1;
-    }
-    WebApp app;
-    std::cout << "Running. Open http://localhost:8080 in your browser. Press Ctrl+C to stop." << std::endl;
-    for (;;) {
-        SOCKET c = accept(server, 0, 0);
-        if (c == (SOCKET)-1) continue;
-        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char*)&wait, sizeof wait);
-        std::string req; char buf[4096];
-        while (req.size() < 65536) {
-            int n = recv(c, buf, sizeof buf, 0);
-            if (n <= 0) break;
-            req.append(buf, n);
-            size_t end = req.find("\r\n\r\n");
-            if (end == std::string::npos) continue;
-            size_t len = req.find("Content-Length: ");
-            if (len == std::string::npos || req.size() >= end + 4 + atoi(req.c_str() + len + 16)) break;
-        }
-        if (!req.empty()) {
-            std::string res = app.handle(req);
-            for (size_t sent = 0; sent < res.size();) {
-                int n = send(c, res.data() + sent, (int)(res.size() - sent), 0);
-                if (n <= 0) break;
-                sent += n;
-            }
-        }
-        closesocket(c);
-    }
-}
