@@ -501,3 +501,408 @@ int main() {
         closesocket(c);
     }
 }
+// Builds the HTML pages (the GUI). The look comes from web/template.html
+#pragma once
+#include "system.h"
+
+class WebApp {
+    AmbulanceSystem sys;
+    struct Session { std::string user, flash; };         // one per signed-in browser, so staff and patients can be online together
+    std::map<std::string, Session> sessions;
+    std::string loginFlash;                              // message shown on the sign-in page
+
+    static std::string esc(const std::string& s) {
+        std::string o;
+        for (char c : s) o += c == '<' ? "&lt;" : c == '>' ? "&gt;" : c == '&' ? "&amp;" : c == '"' ? "&quot;" : std::string(1, c);
+        return o;
+    }
+    static std::string input(const std::string& n, const std::string& hint, const std::string& type = "text") {
+        return "<input type='" + type + "' name='" + n + "' placeholder='" + hint + "'>";
+    }
+    static std::string select(const std::string& n, const Row& values, bool places = false) {
+        std::string o = "<select name='" + n + "'>";
+        for (auto& v : values) o += "<option value='" + esc(v) + "'>" + esc(places ? AmbulanceSystem::placeName(v) : v) + "</option>";
+        return o + "</select>";
+    }
+    static Row places() { return {"A", "B", "C", "D", "E", "F"}; }
+    static std::string form(const std::string& act, const std::string& id, const std::string& fields, const std::string& label, const std::string& cls = "") {
+        return "<form method='post' action='/do'><input type='hidden' name='act' value='" + act + "'><input type='hidden' name='id' value='" +
+               esc(id) + "'>" + fields + "<button class='" + cls + "'>" + label + "</button></form>";
+    }
+    static std::string badge(const std::string& s) {
+        std::string c = s == "Available" || s == "On Duty" || s == "Completed" ? "green" :
+                        s == "Critical" || s == "Maintenance" || s == "Waiting" ? "red" : s == "Off Duty" || s == "Normal" || s == "Cancelled" ? "grey" : "orange";
+        return "<span class='badge " + c + "'>" + s + "</span>";
+    }
+    static std::string tr(const Row& cells, const std::string& tag = "td") {
+        std::string o = "<tr>";
+        for (auto& c : cells) o += "<" + tag + ">" + c + "</" + tag + ">";
+        return o + "</tr>";
+    }
+    static std::string table(const Row& head, const std::string& rows) {
+        return "<div class='card scroll'><table>" + tr(head, "th") + rows + "</table></div>";
+    }
+    static std::string card(const std::string& title, const std::string& body) { return "<div class='card'><h3>" + title + "</h3>" + body + "</div>"; }
+    static std::string stat(const std::string& label, int n, const std::string& cls) {
+        return "<div class='stat " + cls + "'><b>" + num(n) + "</b>" + label + "</div>";
+    }
+
+    std::string dashboard() {
+        int av = 0, busy = 0, wait = 0, beds = 0, done = 0;
+        for (Ambulance& a : sys.ambs) { av += a.status == "Available"; busy += a.status == "On Trip"; }
+        for (Request& r : sys.reqs) { wait += r.status == "Pending" || r.status == "Waiting"; done += r.status == "Completed"; }
+        for (Hospital& h : sys.hosps) beds += h.beds();
+        return "<div class='stats'>" + stat("Ambulances free", av, "g1") + stat("On a trip", busy, "g2") + stat("Patients waiting", wait, "g3") +
+               stat("Free beds", beds, "g4") + stat("Completed", done, "g5") + "</div>";
+    }
+    std::string emergencies() {
+        std::string rows;
+        for (Request& r : sys.reqs)
+            rows += tr({r.id(), esc(r.name), esc(r.contact), AmbulanceSystem::placeName(r.loc), badge(r.priorityName()), r.time, badge(r.status)});
+        return card("Register emergency", form("register", "", input("name", "Patient name") + input("contact", "Contact") +
+                    select("loc", places(), true) + "<select name='pr'><option value='1'>Normal</option><option value='2'>Serious</option><option value='3'>Critical</option></select>", "Register")) +
+               form("dispatch", "", "", "Dispatch the most urgent", "red big") +
+               table({"ID", "Patient", "Contact", "Location", "Priority", "Time", "Status"}, rows);
+    }
+    std::string ambulances(bool admin) {
+        std::string rows; Row free;
+        for (Driver& d : sys.drvs) if (d.duty == "On Duty" && sys.ambulanceOf(d.id()).empty()) free.push_back(d.id());
+        for (Ambulance& a : sys.ambs) {
+            std::string act;
+            if (a.status == "On Trip") act = form("complete", a.id(), "", "Complete trip", "green");
+            else if (admin) {
+                act = form("ambStatus", a.id(), "", a.status == "Maintenance" ? "Return to service" : "Maintenance", "orange");
+                if (!free.empty()) act += form("assign", a.id(), select("drv", free), a.driver.empty() ? "Assign" : "Reassign");
+                if (!a.driver.empty()) act += form("unassign", a.id(), "", "Unassign", "grey");
+                act += form("delAmb", a.id(), "", "Delete", "red");
+            }
+            rows += tr({a.id(), esc(a.plate), esc(a.type), AmbulanceSystem::placeName(a.base), a.driver.empty() ? "-" : a.driver, badge(a.status), act});
+        }
+        std::string add = card("Add ambulance", form("addAmb", "", input("plate", "Plate number") +
+            select("type", {"Basic Life Support", "Advanced Life Support", "Patient Transport"}) + select("base", places(), true), "Add"));
+        return (admin ? add : "") + table({"ID", "Plate", "Type", "Base", "Driver", "Status", "Actions"}, rows);
+    }
+    std::string drivers() {
+        std::string rows;
+        for (Driver& d : sys.drvs) {
+            std::string act = d.duty == "Busy" ? "On a trip: locked" :
+                form("duty", d.id(), "", d.duty == "On Duty" ? "Set off duty" : "Set on duty", "orange") + form("delDrv", d.id(), "", "Delete", "red");
+            rows += tr({d.id(), esc(d.name), esc(d.phone), esc(d.licence), esc(d.shift), badge(d.duty), act});
+        }
+        return card("Add driver", form("addDrv", "", input("name", "Name") + input("phone", "Phone") + input("licence", "Licence") +
+                    input("shift", "Shift") + select("duty", {"On Duty", "Off Duty"}), "Add")) +
+               table({"ID", "Name", "Phone", "Licence", "Shift", "Duty", "Actions"}, rows);
+    }
+    std::string hospitals() {
+        std::string rows;
+        for (Hospital& h : sys.hosps)
+            rows += tr({h.id(), esc(h.name), AmbulanceSystem::placeName(h.loc), num(h.beds()), esc(h.contact), form("release", h.id(), "", "+1 bed", "green")});
+        return card("Add hospital", form("addHos", "", input("name", "Name") + select("loc", places(), true) + input("beds", "Free beds", "number") + input("contact", "Contact"), "Add")) +
+               table({"ID", "Name", "Location", "Beds", "Contact", "Actions"}, rows);
+    }
+    std::string map(const std::string& from, const std::string& to, bool admin) {
+        int x[] = {60, 260, 190, 420, 520, 640}, y[] = {200, 100, 310, 200, 310, 180};
+        int a = AmbulanceSystem::place(from), b = AmbulanceSystem::place(to), dist[6], prev[6];
+        std::vector<int> path; std::string note = "Choose two places.", svg = "<svg viewBox='0 0 700 380'>", btns;
+        if (a >= 0 && b >= 0) {
+            sys.graph.shortest(a, sys.blocked, dist, prev);
+            if (dist[b] < 0) note = "No route: roads are blocked.";
+            else { path = Graph::path(prev, b); note = "<b>Shortest route:</b> " + sys.routeText(path) + " (" + num(dist[b]) + " km)"; }
+        }
+        for (int i = 0; i < 6; i++) for (int j = i + 1; j < 6; j++) {
+            if (!sys.graph.km(i, j)) continue;
+            std::string k = Graph::key(i, j), cls = sys.blocked.count(k) ? "blocked" : "road";
+            for (size_t p = 1; p < path.size(); p++) if (Graph::key(path[p - 1], path[p]) == k) cls = "route";
+            svg += "<line class='" + cls + "' x1='" + num(x[i]) + "' y1='" + num(y[i]) + "' x2='" + num(x[j]) + "' y2='" + num(y[j]) + "'/><text x='" +
+                   num((x[i] + x[j]) / 2) + "' y='" + num((y[i] + y[j]) / 2 - 6) + "'>" + num(sys.graph.km(i, j)) + " km</text>";
+            if (admin) btns += form("block", k, "", (sys.blocked.count(k) ? "Open " : "Block ") + k, sys.blocked.count(k) ? "green" : "grey");
+        }
+        for (int i = 0; i < 6; i++) {
+            std::string n(1, char('A' + i));
+            svg += "<circle cx='" + num(x[i]) + "' cy='" + num(y[i]) + "' r='20'/><text class='node' x='" + num(x[i]) + "' y='" + num(y[i] + 6) + "'>" + n +
+                   "</text><text x='" + num(x[i]) + "' y='" + num(y[i] + 40) + "'>" + AmbulanceSystem::placeName(n).substr(4) + "</text>";
+        }
+        std::string find = "<form action='/map'>" + select("from", places(), true) + select("to", places(), true) + "<button>Find route</button></form><p>" + note + "</p>";
+        return card("Road map", find + svg + "</svg>") + (admin ? card("Block / open roads", btns) : "");
+    }
+    std::string trips(const std::string& q) {
+        std::string rows;
+        for (Trip& t : sys.trips) {
+            if (!q.empty() && (t.id() + " " + t.patient + " " + t.amb + " " + t.drv).find(q) == std::string::npos) continue;
+            rows += tr({t.id(), esc(t.patient), t.amb, t.drv, t.hosp, t.routeP + " | " + t.routeH, t.km + " km", t.start, t.end.empty() ? badge("Running") : t.end});
+        }
+        return card("Search trips", "<form action='/trips'>" + input("q", "Trip, patient, ambulance or driver (case sensitive)") + "<button>Search</button></form>") +
+               table({"Trip", "Patient", "Ambulance", "Driver", "Hospital", "Route", "Distance", "Start", "End"}, rows);
+    }
+    std::string audit() {
+        std::string rows;
+        for (size_t i = sys.audit.size(); i-- > 0;) rows += tr({esc(sys.audit[i])});
+        return table({"Newest first"}, rows) + form("reset", "", "", "Reset to sample data", "red");
+    }
+
+    // ================= patient (customer) pages =================
+    static std::string selectSel(const std::string& n, const Row& values, const std::string& sel) {
+        std::string o = "<select name='" + n + "'>";
+        for (auto& v : values) o += "<option value='" + esc(v) + "'" + (v == sel ? " selected" : "") + ">" + esc(AmbulanceSystem::placeName(v)) + "</option>";
+        return o + "</select>";
+    }
+    static std::string field(const std::string& n, const std::string& hint, const std::string& val, const std::string& type = "text") {
+        return "<input type='" + type + "' name='" + n + "' placeholder='" + hint + "' value='" + esc(val) + "'>";
+    }
+    static std::string link(const std::string& to, const std::string& label, const std::string& cls = "") {
+        return "<a class='btn " + cls + "' href='" + to + "'>" + label + "</a>";
+    }
+    static bool isActive(const Request& r) { return r.status == "Pending" || r.status == "Waiting" || r.status == "Dispatched"; }
+    std::string homeOf(const User& me) { Customer* c = sys.custs.find(me.id()); return c && AmbulanceSystem::place(c->home) >= 0 ? c->home : "A"; }
+
+    std::string signupCard() {
+        return "<div class='card login'><h3>Create patient account</h3><form method='post' action='/signup'>" +
+               input("user", "Username (letters, digits, _)") + input("name", "Full name") + input("phone", "Contact number") +
+               "<p class='hint'>Your home location</p>" + select("loc", places(), true) +
+               input("pass", "Password (6+ characters)", "password") + input("pass2", "Repeat password", "password") +
+               "<button>Create account</button></form><p class='hint'>Already have an account? <a href='/'>Sign in</a></p></div>";
+    }
+
+    // Live details of the ambulance sent to the patient's active bookings
+    std::string tracking(const User& me) {
+        std::string out;
+        for (Request& r : sys.reqs) {
+            if (r.owner != me.id() || r.status != "Dispatched") continue;
+            for (Trip& t : sys.trips) {
+                if (t.req != r.id() || !t.end.empty()) continue;
+                Ambulance* a = sys.ambs.find(t.amb); Driver* d = sys.drvs.find(t.drv); Hospital* h = sys.hosps.find(t.hosp);
+                out += card("&#128657; Ambulance on the way for " + esc(r.name) + " (" + r.id() + ")",
+                    "<p><b>Ambulance:</b> " + t.amb + (a ? " - " + esc(a->plate) + ", " + esc(a->type) : std::string()) + "</p>" +
+                    "<p><b>Driver:</b> " + (d ? esc(d->name) + " (" + esc(d->phone) + ")" : t.drv) + "</p>" +
+                    "<p><b>Route to you:</b> " + esc(t.routeP) + "</p>" +
+                    "<p><b>Then to hospital:</b> " + (h ? esc(h->name) + " (" + esc(h->contact) + ")" : t.hosp) + " via " + esc(t.routeH) + "</p>" +
+                    "<p><b>Total distance:</b> " + t.km + " km &nbsp; <b>Dispatched:</b> " + t.start + "</p>");
+            }
+        }
+        return out;
+    }
+    std::string customerHome(const User& me) {
+        Customer* c = sys.custs.find(me.id());
+        int total = 0, active = 0, done = 0, freeAmb = 0;
+        for (Request& r : sys.reqs) if (r.owner == me.id()) { total++; active += isActive(r); done += r.status == "Completed"; }
+        for (Ambulance& a : sys.ambs) freeAmb += a.status == "Available";
+        return card("Welcome, " + esc(c ? c->name : me.id()),
+                    "<p>Need help? Book an ambulance, check which one is nearest to you, and follow your booking here.</p>" +
+                    link("/book", "&#128657; Book an ambulance", "red big") + link("/detect", "&#128269; Detect nearest ambulance") +
+                    link("/mybookings", "My bookings", "green")) +
+               "<div class='stats'>" + stat("My bookings", total, "g5") + stat("Active", active, "g2") + stat("Completed", done, "g1") +
+               stat("Ambulances free now", freeAmb, "g4") + "</div>" + tracking(me);
+    }
+    std::string bookPage(const User& me, const std::string& loc) {
+        Customer* c = sys.custs.find(me.id());
+        std::string sel = AmbulanceSystem::place(loc) >= 0 ? loc : homeOf(me);
+        return card("Book an ambulance",
+                    "<p class='hint'>Booking joins the emergency queue. The most urgent patient is dispatched first, then the earliest booking.</p>" +
+                    form("book", "", field("name", "Patient name", c ? c->name : "") + field("contact", "Contact number", c ? c->phone : "") +
+                         "<p class='hint'>Where should the ambulance come?</p>" + selectSel("loc", places(), sel) +
+                         "<p class='hint'>How urgent is it?</p><select name='pr'><option value='1'>Normal</option><option value='2'>Serious</option><option value='3'>Critical</option></select>",
+                         "Book now", "red big")) +
+               card("Not sure which ambulance is closest?", "<p>See the nearest free ambulance and hospital before you book.</p>" + link("/detect?loc=" + sel, "Detect nearest ambulance"));
+    }
+    // Road map with up to two highlighted routes: ambulance -> patient (green), patient -> hospital (blue)
+    std::string routeSvg(const std::vector<int>& toP, const std::vector<int>& toH) {
+        int x[] = {60, 260, 190, 420, 520, 640}, y[] = {200, 100, 310, 200, 310, 180};
+        std::string svg = "<svg viewBox='0 0 700 380'>";
+        for (int i = 0; i < 6; i++) for (int j = i + 1; j < 6; j++) {
+            if (!sys.graph.km(i, j)) continue;
+            std::string k = Graph::key(i, j), cls = sys.blocked.count(k) ? "blocked" : "road";
+            for (size_t p = 1; p < toH.size(); p++) if (Graph::key(toH[p - 1], toH[p]) == k) cls = "route2";
+            for (size_t p = 1; p < toP.size(); p++) if (Graph::key(toP[p - 1], toP[p]) == k) cls = "route";
+            svg += "<line class='" + cls + "' x1='" + num(x[i]) + "' y1='" + num(y[i]) + "' x2='" + num(x[j]) + "' y2='" + num(y[j]) + "'/><text x='" +
+                   num((x[i] + x[j]) / 2) + "' y='" + num((y[i] + y[j]) / 2 - 6) + "'>" + num(sys.graph.km(i, j)) + " km</text>";
+        }
+        for (int i = 0; i < 6; i++) {
+            std::string n(1, char('A' + i));
+            svg += "<circle cx='" + num(x[i]) + "' cy='" + num(y[i]) + "' r='20'/><text class='node' x='" + num(x[i]) + "' y='" + num(y[i] + 6) + "'>" + n +
+                   "</text><text x='" + num(x[i]) + "' y='" + num(y[i] + 40) + "'>" + AmbulanceSystem::placeName(n).substr(4) + "</text>";
+        }
+        return svg + "</svg>";
+    }
+    std::string detectPage(const User& me, const std::string& loc) {
+        std::string sel = AmbulanceSystem::place(loc) >= 0 ? loc : homeOf(me);
+        AmbulanceSystem::Nearest n = sys.nearest(sel);
+        std::string out = card("Detect nearest ambulance",
+            "<form action='/detect'>" + selectSel("loc", places(), sel) + "<button>Detect</button></form>" +
+            "<p class='hint'>Shows the closest free ambulance with an on-duty driver, using the shortest open road route.</p>");
+        if (!n.amb) {
+            out += card("No ambulance free right now", "<p>" + esc(n.why) + "</p><p>You can still book: your request joins the priority queue and is served as soon as one is free.</p>" +
+                        link("/book?loc=" + sel, "Book anyway", "red"));
+            return out;
+        }
+        Driver* d = sys.drvs.find(n.amb->driver);
+        int eta = n.kmAmb * 2 > 0 ? n.kmAmb * 2 : 1;
+        out += card("&#128657; Nearest ambulance: " + n.amb->id(),
+            "<p><b>Plate / type:</b> " + esc(n.amb->plate) + " - " + esc(n.amb->type) + "</p>" +
+            "<p><b>Based at:</b> " + AmbulanceSystem::placeName(n.amb->base) + "</p>" +
+            "<p><b>Driver:</b> " + (d ? esc(d->name) : std::string("-")) + "</p>" +
+            "<p><b>Distance to you:</b> " + num(n.kmAmb) + " km &nbsp; <b>Route:</b> " + esc(sys.routeText(n.toPatient)) + "</p>" +
+            "<p class='hint'>Estimated arrival about " + num(eta) + " min (assuming 30 km/h on these roads).</p>");
+        if (n.hosp)
+            out += card("&#127973; Nearest hospital with a free bed: " + esc(n.hosp->name),
+                "<p><b>Location:</b> " + AmbulanceSystem::placeName(n.hosp->loc) + " &nbsp; <b>Free beds:</b> " + num(n.hosp->beds()) + " &nbsp; <b>Contact:</b> " + esc(n.hosp->contact) + "</p>" +
+                "<p><b>Distance from you:</b> " + num(n.kmHosp) + " km &nbsp; <b>Route:</b> " + esc(sys.routeText(n.toHospital)) + "</p>");
+        else out += card("No hospital available", "<p>No reachable hospital has a free bed right now. Booking will wait in the queue until one is free.</p>");
+        out += card("Route map", "<p class='hint'>Green: ambulance to you. Blue: you to hospital. Red dashed: blocked road.</p>" + routeSvg(n.toPatient, n.toHospital));
+        return out + link("/book?loc=" + sel, "Book this ambulance", "red big");
+    }
+    std::string myBookings(const User& me) {
+        std::vector<Request*> mine;
+        for (Request& r : sys.reqs) if (r.owner == me.id()) mine.push_back(&r);
+        std::string rows;
+        for (size_t i = mine.size(); i-- > 0;) {                      // newest first
+            Request& r = *mine[i];
+            bool open = r.status == "Pending" || r.status == "Waiting";
+            rows += tr({r.id(), esc(r.name), AmbulanceSystem::placeName(r.loc), badge(r.priorityName()), r.time, badge(r.status),
+                        open ? "#" + num(sys.queuePosition(r.id())) : std::string("-"),
+                        open ? form("cancel", r.id(), "", "Cancel", "red") : std::string("-")});
+        }
+        if (rows.empty()) rows = "<tr><td colspan='8'>No bookings yet. " + link("/book", "Book an ambulance", "red") + "</td></tr>";
+        return tracking(me) + table({"ID", "Patient", "Location", "Priority", "Booked", "Status", "Queue place", "Actions"}, rows);
+    }
+    std::string hospitalsView(const User& me) {                       // read-only list with distance from the patient's home
+        int dist[6], prev[6]; sys.graph.shortest(AmbulanceSystem::place(homeOf(me)), sys.blocked, dist, prev);
+        std::string rows;
+        for (Hospital& h : sys.hosps) {
+            int d = dist[AmbulanceSystem::place(h.loc)];
+            rows += tr({esc(h.name), AmbulanceSystem::placeName(h.loc), h.beds() > 0 ? badge("Available") + " " + num(h.beds()) : badge("Critical") + " 0",
+                        esc(h.contact), d < 0 ? std::string("No route") : num(d) + " km"});
+        }
+        return card("Hospitals", "<p class='hint'>Distance is measured from your home location (" + AmbulanceSystem::placeName(homeOf(me)) + "). Change it in your profile.</p>") +
+               table({"Hospital", "Location", "Free beds", "Contact", "Distance from you"}, rows);
+    }
+    std::string profilePage(const User& me) {
+        Customer* c = sys.custs.find(me.id());
+        return card("My profile (" + esc(me.id()) + ")",
+                    form("profile", "", field("name", "Full name", c ? c->name : "") + field("phone", "Contact number", c ? c->phone : "") +
+                         "<p class='hint'>Home location</p>" + selectSel("loc", places(), homeOf(me)), "Save profile")) +
+               card("Change password", form("password", "", input("old", "Current password", "password") + input("new", "New password", "password") +
+                    input("new2", "Repeat new password", "password"), "Change password", "orange"));
+    }
+    std::string patientsList() {                                      // for the Admin: who has signed up
+        std::string rows;
+        for (Customer& c : sys.custs) {
+            int n = 0; for (Request& r : sys.reqs) n += r.owner == c.id();
+            rows += tr({esc(c.id()), esc(c.name), esc(c.phone), AmbulanceSystem::placeName(c.home), num(n)});
+        }
+        return table({"Username", "Name", "Phone", "Home", "Bookings"}, rows);
+    }
+    std::string customerPage(const User& me, const std::string& path, Args& query, const std::string& msg) {
+        std::string nav = "<a href='/'>Home</a><a href='/book'>Book ambulance</a><a href='/detect'>Detect ambulance</a><a href='/mybookings'>My bookings</a>"
+                          "<a href='/hospitals'>Hospitals</a><a href='/map'>Road map</a><a href='/profile'>Profile</a><a href='/logout'>Log out (" + me.id() + ")</a>";
+        std::string title = "Home", body;
+        if (path == "/book") { title = "Book an ambulance"; body = bookPage(me, query["loc"]); }
+        else if (path == "/detect") { title = "Detect ambulance"; body = detectPage(me, query["loc"]); }
+        else if (path == "/mybookings") { title = "My bookings"; body = myBookings(me); }
+        else if (path == "/hospitals") { title = "Hospitals"; body = hospitalsView(me); }
+        else if (path == "/map") { title = "Road map"; body = map(query["from"], query["to"], false); }
+        else if (path == "/profile") { title = "My profile"; body = profilePage(me); }
+        else body = customerHome(me);
+        return render(title, nav, msg + body);
+    }
+    static std::string cookieSid(const std::string& req) {            // value of the sid cookie (header part only)
+        size_t end = req.find("\r\n\r\n"), p = 0;
+        std::string head = req.substr(0, end);
+        while ((p = head.find("sid=", p)) != std::string::npos) {
+            if (p > 0 && (head[p - 1] == ' ' || head[p - 1] == ':')) {
+                size_t e = head.find_first_of("; \r\n", p);
+                return head.substr(p + 4, e == std::string::npos ? std::string::npos : e - p - 4);
+            }
+            p += 4;
+        }
+        return "";
+    }
+    std::string render(const std::string& title, const std::string& nav, const std::string& body) {
+        std::ifstream in("web/template.html"); std::stringstream s; s << in.rdbuf();
+        std::string page = s.str().empty() ? "<h1>web/template.html not found. Run from the project folder.</h1>{{BODY}}" : s.str();
+        Row keys = {"{{TITLE}}", "{{NAV}}", "{{BODY}}"}, vals = {title, nav, body};
+        for (int i = 0; i < 3; i++) { size_t p = page.find(keys[i]); if (p != std::string::npos) page.replace(p, keys[i].size(), vals[i]); }
+        return page;
+    }
+    static std::string reply(const std::string& body) {
+        return "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: " + num(body.size()) + "\r\n\r\n" + body;
+    }
+    static std::string redirect(const std::string& to, const std::string& cookie = "") {
+        return "HTTP/1.1 303 See Other\r\nLocation: " + to + "\r\n" + cookie + "Content-Length: 0\r\nConnection: close\r\n\r\n";
+    }
+    static std::string decode(const std::string& s) {      // URL decoding; removes | and new lines
+        std::string o;
+        for (size_t i = 0; i < s.size(); i++) {
+            char c = s[i] == '+' ? ' ' : s[i];
+            if (c == '%' && i + 2 < s.size()) { c = (char)strtol(s.substr(i + 1, 2).c_str(), 0, 16); i += 2; }
+            if (c != '|' && c != '\n' && c != '\r') o += c;
+        }
+        return o;
+    }
+    static Args parse(const std::string& s) {
+        Args a; std::istringstream in(s); std::string part;
+        while (std::getline(in, part, '&')) { size_t e = part.find('='); if (e != std::string::npos) a[part.substr(0, e)] = decode(part.substr(e + 1)); }
+        return a;
+    }
+
+public:
+    std::string handle(const std::string& req) {
+        std::istringstream first(req); std::string method, url; first >> method >> url;
+        size_t q = url.find('?'), b = req.find("\r\n\r\n");
+        std::string path = url.substr(0, q);
+        Args query = parse(q == std::string::npos ? "" : url.substr(q + 1)), post = parse(b == std::string::npos ? "" : req.substr(b + 4));
+
+        std::string sid = cookieSid(req);
+        if (path == "/login" && method == "POST") {
+            User* u = sys.login(post["user"], post["pass"]);
+            if (!u) { loginFlash = "Wrong username or password."; return redirect("/"); }
+            srand((unsigned)time(0) ^ (unsigned)clock());
+            if (sessions.size() > 500) sessions.clear();
+            std::string tok = hashText(now() + num(rand()) + num(rand()) + num(clock()) + u->id());
+            sessions[tok].user = u->id(); loginFlash = "";
+            return redirect("/", "Set-Cookie: sid=" + tok + "; HttpOnly; SameSite=Strict\r\n");
+        }
+        if (path == "/signup" && method == "POST") {                  // patients create their own account
+            try { sys.signUp(post); loginFlash = "Account created. Please sign in."; return redirect("/"); }
+            catch (const std::exception& e) { loginFlash = e.what(); return redirect("/signup"); }
+        }
+        std::map<std::string, Session>::iterator ses = sid.empty() ? sessions.end() : sessions.find(sid);
+        User* me = ses != sessions.end() ? sys.users.find(ses->second.user) : 0;
+        std::string& flash = me ? ses->second.flash : loginFlash;
+        std::string msg = flash.empty() ? "" : "<div class='msg'>" + esc(flash) + "</div>"; flash = "";
+        if (!me) {
+            if (path == "/signup") return reply(render("Create patient account", "<a href='/'>Sign in</a>", msg + signupCard()));
+            return reply(render("Sign in", "", msg + "<div class='card login'><h3>Sign in</h3><form method='post' action='/login'>" +
+                        input("user", "Username") + input("pass", "Password", "password") + "<button>Sign in</button></form>" +
+                        "<p class='hint'>New patient? <a href='/signup'>Create an account</a></p></div>"));
+        }
+        if (path == "/logout") { sessions.erase(sid); return redirect("/"); }
+        if (path == "/do" && method == "POST") {
+            bool ok = true;
+            try { flash = sys.perform(*me, post["act"], post); }
+            catch (const std::exception& e) { flash = e.what(); ok = false; }
+            std::string act = post["act"];
+            if (act == "book") return redirect(ok ? "/mybookings" : "/book");
+            if (act == "cancel") return redirect("/mybookings");
+            if (act == "profile" || act == "password") return redirect("/profile");
+            return redirect(act == "register" || act == "dispatch" ? "/emergencies" : act == "duty" || act == "addDrv" || act == "delDrv" ? "/drivers" :
+                            act == "addHos" || act == "release" ? "/hospitals" : act == "block" ? "/map" : act == "reset" ? "/" : "/ambulances");
+        }
+        if (me->isCustomer()) return reply(customerPage(*me, path, query, msg));   // patients never reach the staff pages
+        bool admin = me->isAdmin();
+        std::string nav = "<a href='/'>Dashboard</a><a href='/emergencies'>Emergencies</a>" +
+            std::string(admin ? "<a href='/ambulances'>Ambulances</a><a href='/drivers'>Drivers</a><a href='/hospitals'>Hospitals</a><a href='/patients'>Patients</a>" : "") +
+            "<a href='/map'>Road map</a><a href='/trips'>Trips</a>" + (admin ? "<a href='/audit'>Audit log</a>" : "") +
+            "<a href='/logout'>Log out (" + me->id() + ")</a>";
+        std::string title = "Dashboard", body;
+        if (path == "/emergencies") { title = "Emergencies"; body = emergencies(); }
+        else if (path == "/ambulances" && admin) { title = "Ambulances"; body = ambulances(true); }
+        else if (path == "/drivers" && admin) { title = "Drivers"; body = drivers(); }
+        else if (path == "/hospitals" && admin) { title = "Hospitals"; body = hospitals(); }
+        else if (path == "/map") { title = "Road map"; body = map(query["from"], query["to"], admin); }
+        else if (path == "/trips") { title = "Trips and reports"; body = trips(query["q"]); }
+        else if (path == "/patients" && admin) { title = "Patients"; body = patientsList(); }
+        else if (path == "/audit" && admin) { title = "Audit log"; body = audit(); }
+        else body = dashboard() + ambulances(false);   // dispatchers can complete trips here
+        return reply(render(title, nav, msg + body));
+    }
+};
